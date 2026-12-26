@@ -292,8 +292,9 @@ class LogLineTests(unittest.TestCase):
             patch.object(identity_check, "LOGFILE", str(Path(folder) / "identity.log")),
             patch("builtins.print") as shown,
         ):
-            identity_check.log("release 'a\nVERDICT: OK - b'")
-        shown.assert_called_once_with("release 'a\n  VERDICT: OK - b'", flush=True)
+            identity_check.log("release 'a\nVERDICT: OK - b\u2028WARNING: c\r\nEVIDENCE: {}'")
+        shown.assert_called_once_with(
+            "release 'a\n  VERDICT: OK - b\n  WARNING: c\n  EVIDENCE: {}'", flush=True)
 
 
 if __name__ == "__main__":
