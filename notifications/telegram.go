@@ -39,7 +39,7 @@ func (t Telegram) Notify(title string, description string, notifType string, pat
 	if allowed {
 		message := tgbotapi.NewMessage(t.chatid, description)
 		if _, err := t.bot.Send(message); err != nil {
-			t.Log.WithFields(log.Fields{"Error": err, "ChatID": t.chatid}).Error("Telegram notification failed")
+			t.Log.WithFields(log.Fields{"Error": t.safeError(err), "ChatID": t.chatid}).Error("Telegram notification failed")
 			return false
 		}
 		return true

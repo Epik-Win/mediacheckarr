@@ -353,11 +353,17 @@ def identity_stage(path, st, cfg, allow_audio, verbose=False, final_try=True):
             f"{DOWNLOAD_FAILED_TRIES} attempts; accepting the import without "
             f"identity verification ({detail})"
         )
-    missing_bazarr_record = (
+    # A marker counts only as a line of its own, and never for a check that
+    # did compare the file: a subtitle or release name carrying a marker's
+    # text can't turn a mismatch into an accepted import.
+    lines = out.splitlines()
+    compared = result in ("OK", "MISMATCH")
+    missing_bazarr_record = not compared and (
         (result == "ERROR" and is_missing_bazarr_record(detail))
-        or "WARNING: BAZARR_EPISODE_NOT_INDEXED:" in out
+        or any(l.startswith("WARNING: BAZARR_EPISODE_NOT_INDEXED:") for l in lines)
     )
-    no_subtitle_reference = "WARNING: NO_SUBTITLE_REFERENCE:" in out
+    no_subtitle_reference = not compared and any(
+        l.startswith("WARNING: NO_SUBTITLE_REFERENCE:") for l in lines)
     errored = result == "ERROR" and not missing_bazarr_record
     if missing_bazarr_record or no_subtitle_reference:
         result = "UNVERIFIABLE"

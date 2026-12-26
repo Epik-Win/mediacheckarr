@@ -64,7 +64,10 @@ LOGFILE = mclib.IDENTITY_LOG
 
 
 def log(msg):
-    line = f"{msg}"
+    # Later lines of one message are indented, so text from outside (a title,
+    # a release name) can never begin a line with VERDICT:, WARNING: or
+    # EVIDENCE:, which mediacheck reads from this output.
+    line = f"{msg}".replace("\r", " ").replace("\n", "\n  ")
     print(line, flush=True)
     with open(LOGFILE, "a") as f:
         f.write(line + "\n")

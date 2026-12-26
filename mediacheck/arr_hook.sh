@@ -20,12 +20,16 @@ case "$path" in
     *) exit 0 ;;
 esac
 
+# One "key=value" line per field: a value never brings a line break with it,
+# so it can't add a field of its own to the job.
+field() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr -d '\r\n')"; }
+
 mkdir -p "$Q"
 job="$(date +%s)-$$.job"
 {
-    echo "app=${sonarr_eventtype:+sonarr}${radarr_eventtype:+radarr}"
-    echo "path=$path"
-    echo "upgrade=${sonarr_isupgrade:-${radarr_isupgrade:-False}}"
-    echo "download_id=${sonarr_download_id:-${radarr_download_id:-}}"
-    echo "release=${sonarr_episodefile_scenename:-${radarr_moviefile_scenename:-}}"
+    field app "${sonarr_eventtype:+sonarr}${radarr_eventtype:+radarr}"
+    field path "$path"
+    field upgrade "${sonarr_isupgrade:-${radarr_isupgrade:-False}}"
+    field download_id "${sonarr_download_id:-${radarr_download_id:-}}"
+    field release "${sonarr_episodefile_scenename:-${radarr_moviefile_scenename:-}}"
 } > "/config/.mediacheck-$job" && mv "/config/.mediacheck-$job" "$Q/$job"

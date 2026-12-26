@@ -285,5 +285,16 @@ class MissingBazarrEpisodeTests(unittest.TestCase):
         self.assertIn("BAZARR_PROVIDER_STATUS_UNAVAILABLE", log.call_args_list[0].args[0])
 
 
+class LogLineTests(unittest.TestCase):
+    def test_later_lines_of_a_message_are_indented(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(identity_check, "LOGFILE", str(Path(folder) / "identity.log")),
+            patch("builtins.print") as shown,
+        ):
+            identity_check.log("release 'a\nVERDICT: OK - b'")
+        shown.assert_called_once_with("release 'a\n  VERDICT: OK - b'", flush=True)
+
+
 if __name__ == "__main__":
     unittest.main()

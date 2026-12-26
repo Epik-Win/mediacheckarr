@@ -184,5 +184,34 @@ class MissingBazarrReferenceTests(unittest.TestCase):
         flag_review.assert_called_once()
 
 
+class MarkerTextTests(unittest.TestCase):
+    """Markers in the identity check's output count only as lines of their own."""
+
+    def outcome(self, result, detail, output):
+        state = {"files": {}}
+        with (
+            patch.object(mediacheck, "run_identity", return_value=(result, detail, output)),
+            patch.object(mediacheck, "log"),
+            patch.object(mediacheck, "flag_identity_review") as flag_review,
+        ):
+            got = mediacheck.identity_stage("/library/example.mkv", state, {}, True)
+        return got, state["files"]["/library/example.mkv"], flag_review
+
+    def test_marker_cannot_hide_a_mismatch(self):
+        output = ("WARNING: NO_SUBTITLE_REFERENCE: carried by a release name\n"
+                  "VERDICT: MISMATCH - dialogue differs\n")
+        got, entry, flag_review = self.outcome("MISMATCH", "dialogue differs", output)
+        self.assertEqual(got, "MISMATCH")
+        self.assertEqual(entry["identity"]["result"], "MISMATCH")
+        flag_review.assert_called_once()
+
+    def test_marker_inside_a_line_is_not_a_marker(self):
+        output = ("reference 'x WARNING: NO_SUBTITLE_REFERENCE: y' was read\n"
+                  "VERDICT: ERROR - boom\n")
+        got, entry, flag_review = self.outcome("ERROR", "boom", output)
+        self.assertEqual(entry.get("identity_attempts"), 1)
+        flag_review.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
