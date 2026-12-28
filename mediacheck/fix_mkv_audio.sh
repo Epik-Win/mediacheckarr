@@ -23,6 +23,7 @@
 # Exit: 0 = ok or fixed, 1 = failed (original left untouched)
 
 FILE="$1"
+[ "${FILE:0:1}" = / ] || FILE="$PWD/$FILE"
 MARK="AAC (Plex-compatible)"
 
 result() { echo "RESULT: $1 - $2"; [ "$1" = failed ] && exit 1; exit 0; }
@@ -68,8 +69,14 @@ FREE=$(df -Pk "$(dirname "$FILE")" | awk 'NR == 2 {printf "%.0f", $4 * 1024}')
 CH=${AUDIO_CHANNELS:-6}
 [ "$CH" -gt 8 ] && CH=8   # ffmpeg's AAC encoder tops out at 7.1
 
-TMP="$(dirname "$FILE")/.$(basename "$FILE").audiofix.tmp"
-rm -f "$TMP"
+# The new file is built in a private hidden folder beside the original, so nobody else who may write there can
+# swap it for a link. A folder left by an interrupted run is removed first.
+rm -rf "$(dirname "$FILE")"/.mediacheck-audiofix.??????
+WORK=$(mktemp -d "$(dirname "$FILE")/.mediacheck-audiofix.XXXXXX") || result failed "could not create a work folder"
+trap 'cd /; rm -rf "$WORK"' EXIT
+# From here on the folder is used from the inside: renaming it cannot lead elsewhere
+cd "$WORK" && [ "$(stat -c %u:%a .)" = "$(id -u):700" ] || result failed "the work folder is not private"
+TMP="./fixed.tmp"
 # Output stream order: video, NEW aac (from the main track), then every original audio
 # track, subtitles, attachments (fonts for styled subtitles).
 if ! nice -n 10 ffmpeg -nostdin -hide_banner -loglevel error -y -i "$FILE" \
@@ -97,6 +104,9 @@ if ! awk -v a="$(dur "$FILE")" -v b="$(dur "$TMP")" 'BEGIN{d=a-b; if(d<0)d=-d; e
 fi
 
 touch -r "$FILE" "$TMP"
+# The new file keeps the owner and permissions of the one it replaces
+chown -h "$(stat -L -c %u:%g "$FILE")" "$TMP" 2>/dev/null
+chmod "$(stat -L -c %a "$FILE")" "$TMP"
 if ! mv "$FILE" "$FILE.bak"; then
     rm -f "$TMP"
     result failed "could not preserve the original file"

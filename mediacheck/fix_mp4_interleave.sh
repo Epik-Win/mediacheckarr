@@ -12,6 +12,7 @@
 # Exit: 0 = ok or fixed, 1 = failed (original left untouched)
 
 FILE="$1"
+[ "${FILE:0:1}" = / ] || FILE="$PWD/$FILE"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 result() { echo "RESULT: $1 - $2"; [ "$1" = failed ] && exit 1; exit 0; }
@@ -33,8 +34,14 @@ fi
 [ ! -e "$FILE.bak" ] || result failed "an existing backup must be resolved before fixing this file"
 
 # Hidden + .tmp so Plex/Radarr/Sonarr never pick up a half-written file.
-TMP="$(dirname "$FILE")/.$(basename "$FILE").interleave.tmp"
-rm -f "$TMP"
+# The new file is built in a private hidden folder beside the original, so nobody else who may write there can
+# swap it for a link. A folder left by an interrupted run is removed first.
+rm -rf "$(dirname "$FILE")"/.mediacheck-interleave.??????
+WORK=$(mktemp -d "$(dirname "$FILE")/.mediacheck-interleave.XXXXXX") || result failed "could not create a work folder"
+trap 'cd /; rm -rf "$WORK"' EXIT
+# From here on the folder is used from the inside: renaming it cannot lead elsewhere
+cd "$WORK" && [ "$(stat -c %u:%a .)" = "$(id -u):700" ] || result failed "the work folder is not private"
+TMP="./fixed.tmp"
 
 # 0:V (capital) = real video only, not embedded cover art. Every audio and
 # subtitle track is kept; chapters and metadata come across too.
@@ -65,6 +72,9 @@ if ! "$DIR/mp4_layout_check.py" "$TMP" >/dev/null; then
 fi
 
 touch -r "$FILE" "$TMP"   # keep the date Radarr/Sonarr/Plex already know
+# The new file keeps the owner and permissions of the one it replaces
+chown -h "$(stat -L -c %u:%g "$FILE")" "$TMP" 2>/dev/null
+chmod "$(stat -L -c %a "$FILE")" "$TMP"
 if ! mv "$FILE" "$FILE.bak"; then
     rm -f "$TMP"
     result failed "could not preserve the original file"

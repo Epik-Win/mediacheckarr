@@ -168,10 +168,22 @@ class RealFileTests(unittest.TestCase):
         path = self.film("a.mkv", ("fre", "ac3", "", "default"), ("eng", "ac3", "", "0"))
         seeding = self.root.name + "/seeding.mkv"
         os.link(path, seeding)
+        os.chmod(path, 0o640)
         before = Path(seeding).read_bytes()
         self.assertTrue(mediacheck.language_stage(path, self.cfg))
         self.assertEqual(Path(seeding).read_bytes(), before)
         self.assertEqual((os.stat(path).st_nlink, sorted(os.listdir(self.folder))), (1, ["a.mkv"]))
+        self.assertEqual(os.stat(path).st_mode & 0o7777, 0o640)
+
+    def test_a_link_to_another_file_is_left_alone(self):
+        path = self.film("a.mkv", ("fre", "ac3", "", "default"), ("eng", "ac3", "", "0"))
+        elsewhere = self.root.name + "/elsewhere.mkv"
+        os.rename(path, elsewhere)
+        os.symlink(elsewhere, path)
+        before = Path(elsewhere).read_bytes()
+        self.assertEqual(mediacheck.language_stage(path, self.cfg), "")
+        self.assertEqual((Path(elsewhere).read_bytes(), os.path.islink(path)), (before, True))
+        self.assertEqual(sorted(os.listdir(self.folder)), ["a.mkv"])
 
     def test_the_compatible_track_is_made_from_the_language_played(self):
         path = self.film("a.mkv", ("fre", "aac", "", "default"), ("eng", "eac3", "", "0"), video=("libx265", "yuv420p10le"))

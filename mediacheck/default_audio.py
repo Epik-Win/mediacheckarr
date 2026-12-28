@@ -20,7 +20,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 
 import mkv_tracks
 
@@ -106,17 +108,37 @@ def plan(path, wanted, original):
 def _own_copy(path):
     """A file with a second name on disk is still shared, by a torrent that is
     seeding: give the library its own copy, so that only this one changes."""
-    info = os.stat(path)
-    if info.st_nlink < 2:
-        return
-    tmp = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.audiodefault.tmp")
+    # Opened once, never through a link: owner, permissions and content all come from this one file
     try:
-        shutil.copy2(path, tmp)
-        os.chown(tmp, info.st_uid, info.st_gid)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        source = open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    except OSError as e:
+        raise RuntimeError(f"could not open the file itself: {e.strerror}") from e
+    with source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("not a regular file")
+        if info.st_nlink < 2:
+            return
+        # Written through open handles in a private folder: nobody else who may write beside the file can redirect it
+        work = tempfile.mkdtemp(prefix=".mediacheck-copy.", dir=os.path.dirname(path))
+        folder = None
+        try:
+            folder = os.open(work, os.O_DIRECTORY | os.O_NOFOLLOW)
+            own = os.fstat(folder)
+            if own.st_uid != os.geteuid() or stat.S_IMODE(own.st_mode) != 0o700:
+                raise RuntimeError("the work folder is not private")
+            out = os.open("copy.tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+            with open(out, "wb") as copy:
+                shutil.copyfileobj(source, copy, 1 << 20)
+                copy.flush()
+                os.fchown(out, info.st_uid, info.st_gid)
+                os.fchmod(out, info.st_mode & 0o777)
+                os.utime(out, ns=(info.st_atime_ns, info.st_mtime_ns))
+            os.replace("copy.tmp", path, src_dir_fd=folder)
+        finally:
+            if folder is not None:
+                os.close(folder)
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def play_first(path, audio, index):
