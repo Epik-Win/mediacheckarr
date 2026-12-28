@@ -16,6 +16,10 @@ settle_minutes: 10
 policy:
   reacquire_unreadable: true
   identity_mismatch: review
+  # Languages an MKV should start in, best first; "original" is the title's own
+  # language as Radarr or Sonarr know it. The first one the file has becomes its
+  # first and default audio track; the others stay in the file. [] turns it off.
+  default_audio: [original, English]
 
 identity:
   # Both library-wide checks and import checks are opt-in.

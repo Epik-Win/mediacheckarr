@@ -26,7 +26,7 @@ case $? in
 esac
 
 SIZE=$(stat -c%s "$FILE")
-FREE=$(df --output=avail -B1 "$(dirname "$FILE")" | tail -1)
+FREE=$(df -Pk "$(dirname "$FILE")" | awk 'NR == 2 {printf "%.0f", $4 * 1024}')
 if [ "$FREE" -lt $((SIZE + SIZE / 10)) ]; then
     result failed "not enough free space ($FREE bytes free, need ~$SIZE)"
 fi

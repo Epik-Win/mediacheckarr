@@ -332,6 +332,23 @@ def arr_for(path, cfg):
             path.replace(cfg["host_media_root"], cfg["arr_media_root"], 1))
 
 
+_ORIGINALS = {}                                         # arr -> {folder: language name}
+
+
+def original_language(path, cfg):
+    """The language the title was made in, as Radarr or Sonarr know it, or None."""
+    arr, arr_path = arr_for(path, cfg)
+    for fresh in (False, True):
+        if fresh or arr.name not in _ORIGINALS:
+            titles = arr.call("GET", "movie" if arr.name == "radarr" else "series")
+            _ORIGINALS[arr.name] = {t["path"].rstrip("/") + "/": (t.get("originalLanguage") or {}).get("name")
+                                    for t in titles}
+        for folder, language in _ORIGINALS[arr.name].items():
+            if arr_path.startswith(folder):
+                return language
+    return None
+
+
 def locate(path, cfg):
     """Find the Radarr movie / Sonarr episodes a file belongs to.
 

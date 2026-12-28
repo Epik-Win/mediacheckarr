@@ -14,7 +14,13 @@ Docker image.
 - The current targeted fixes are narrowly scoped: MP4-family files with badly
   interleaved tracks (which stutter when played with subtitles) are remuxed, and
   HEVC 10-bit MKVs with EAC3 5.1(side) audio receive an additional AAC
-  compatibility track while keeping their original audio and subtitles. The
+  compatibility track while keeping their original audio and subtitles. An
+  MKV that starts with a dub although it also has the title's own language is
+  made to start with that one (`policy.default_audio`): only the file's track
+  list changes (order and "default" mark), and every language stays selectable. For files
+  that were in the library before, run
+  `docker exec <container> /opt/mediacheck/mediacheck languages` once
+  (`--dry-run` lists what would change). The
   fixes do not re-encode video or perform general-purpose transcoding.
 - If `policy.reacquire_unreadable` is enabled (it is enabled in the example),
   an unreadable file can be quarantined and requested again through Sonarr or
@@ -56,7 +62,9 @@ Docker Compose is the recommended combined deployment. Follow the detailed
    addresses, media paths, and path mappings.
 3. Copy
    [`mediacheck/mediacheck.yaml.example`](mediacheck/mediacheck.yaml.example)
-   to `<config>/mediacheck.yaml`. Set media paths and policies, and review the
+   to `<config>/mediacheck.yaml`. Set media paths and policies (the paths are
+   the ones inside the container: if `library_dirs` isn't there, imports wait
+   in their queue and the admin is told), and review the
    optional identity-check settings before enabling them. The targeted
    compatibility fixes described above are built in.
 4. Ensure Sonarr and Radarr each have a writable `mediacheck-queue` directory

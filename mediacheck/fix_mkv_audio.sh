@@ -10,7 +10,7 @@
 # MP4 at all, so the file would lose its subtitles and any extra audio.
 #
 # The file stays MKV and keeps every track. This *adds* an AAC copy of the
-# main audio track as the first, default track, so Plex has a safe track to
+# main audio track (the default one) as the first, default track, so Plex has a safe track to
 # direct-play or transcode, while the original EAC3/DTS/TrueHD tracks stay
 # available for devices that can pass them through. Video, the original
 # audio, subtitles and attachments are all stream-copied.
@@ -35,10 +35,13 @@ esac
 probe() { ffprobe -v error "$@" -of default=noprint_wrappers=1:nokey=1 "$FILE"; }
 VIDEO_CODEC=$(probe -select_streams V:0 -show_entries stream=codec_name)
 PIX_FMT=$(probe -select_streams V:0 -show_entries stream=pix_fmt)
-AUDIO_CODEC=$(probe -select_streams a:0 -show_entries stream=codec_name)
-AUDIO_CHANNELS=$(probe -select_streams a:0 -show_entries stream=channels)
-AUDIO_LAYOUT=$(probe -select_streams a:0 -show_entries stream=channel_layout)
-AUDIO_CODECS=$(probe -select_streams a -show_entries stream=codec_name | tr '\n' ' ')
+# The main audio track is the one players start with: the default, else the first.
+MAIN=$(probe -select_streams a -show_entries stream_disposition=default | awk '$1 == 1 {print NR - 1; exit}')
+MAIN=${MAIN:-0}
+AUDIO_CODEC=$(probe -select_streams "a:$MAIN" -show_entries stream=codec_name)
+AUDIO_CHANNELS=$(probe -select_streams "a:$MAIN" -show_entries stream=channels)
+AUDIO_LAYOUT=$(probe -select_streams "a:$MAIN" -show_entries stream=channel_layout)
+AUDIO_LANGUAGE=$(probe -select_streams "a:$MAIN" -show_entries stream_tags=language)
 
 echo "[MKV Audio] $FILE"
 echo "[MKV Audio] video: $VIDEO_CODEC ($PIX_FMT), main audio: $AUDIO_CODEC ($AUDIO_LAYOUT)"
@@ -50,12 +53,15 @@ esac
 [ "$VIDEO_CODEC" = hevc ] && [ $DEEP = 1 ] || result ok "not HEVC 10-bit+"
 [ "$AUDIO_CODEC" = eac3 ] && [ "$AUDIO_LAYOUT" = '5.1(side)' ] \
     || result ok "not the known EAC3 5.1(side) playback issue"
-case " $AUDIO_CODECS" in
-    *" aac "*) result ok "already has an AAC track" ;;
-esac
+TRACKS=$(probe -select_streams a -show_entries stream=index | wc -l)
+for ((i = 0; i < TRACKS; i++)); do
+    [ "$(probe -select_streams "a:$i" -show_entries stream=codec_name)" = aac ] \
+        && [ "$(probe -select_streams "a:$i" -show_entries stream_tags=language)" = "$AUDIO_LANGUAGE" ] \
+        && result ok "already has an AAC track in that language"
+done
 
 SIZE=$(stat -c%s "$FILE")
-FREE=$(df --output=avail -B1 "$(dirname "$FILE")" | tail -1)
+FREE=$(df -Pk "$(dirname "$FILE")" | awk 'NR == 2 {printf "%.0f", $4 * 1024}')
 [ "$FREE" -gt $((SIZE + SIZE / 10)) ] || result failed "not enough free space ($FREE bytes free, need ~$SIZE)"
 [ ! -e "$FILE.bak" ] || result failed "an existing backup must be resolved before fixing this file"
 
@@ -64,10 +70,10 @@ CH=${AUDIO_CHANNELS:-6}
 
 TMP="$(dirname "$FILE")/.$(basename "$FILE").audiofix.tmp"
 rm -f "$TMP"
-# Output stream order: video, NEW aac (from a:0), then every original audio
+# Output stream order: video, NEW aac (from the main track), then every original audio
 # track, subtitles, attachments (fonts for styled subtitles).
 if ! nice -n 10 ffmpeg -nostdin -hide_banner -loglevel error -y -i "$FILE" \
-        -map 0:V -map 0:a:0 -map 0:a -map "0:s?" -map "0:t?" \
+        -map 0:V -map "0:a:$MAIN" -map 0:a -map "0:s?" -map "0:t?" \
         -c copy -c:a:0 aac -b:a:0 640k -ac:a:0 "$CH" \
         -metadata:s:a:0 title="$MARK" \
         -disposition:a 0 -disposition:a:0 default \

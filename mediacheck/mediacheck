@@ -8,6 +8,8 @@ one outcome:
   stage       finding                              outcome
   ---------   ----------------------------------   ------------------------
   probe       ffprobe can't read the file          RE-ACQUIRE
+  language    an MKV starts with a dub although    FIX in place (only the
+              the wanted language is in it         track list changes)
   fix         badly interleaved MP4                FIX in place (lossless)
               HEVC 10-bit MKV with EAC3 5.1(side) FIX in place (add AAC
               main audio                           track, keep everything)
@@ -39,6 +41,8 @@ Commands:
   service            wait for Arr import queues; never scan libraries
   watch              every file that's new/changed since mediacheck saw it
   scan               re-run the fix stage on every file
+  languages          make every file of the library start in the language
+                     wanted (policy.default_audio)  [--dry-run]
   check <file>       verbose run of every stage on one file (identity check
                      may use Whisper - slow); never re-acquires by itself
   status             what's waiting for review, and totals
@@ -62,10 +66,12 @@ import time
 import urllib.error
 import urllib.request
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import yaml
 
+import default_audio
 import mclib
 from mclib import alert_admin, log, short
 
@@ -291,7 +297,44 @@ def do_reacquire(path, reason, st, cfg):
     return summary
 
 
-def fix_stage(path, st, cfg, probe_file=True):
+LANGUAGE_TRIES, LANGUAGE_WAIT_SECONDS = 4, 15
+FILES_AT_ONCE = 6                                       # headers read side by side when the whole library is looked at
+
+
+def plan_language(path, cfg):
+    """(audio tracks, the one the file should start with or None)."""
+    wanted = (cfg.get("policy") or {}).get("default_audio") or []
+    if not wanted:
+        return [], None
+
+    def original():
+        for left in reversed(range(LANGUAGE_TRIES)):
+            try:
+                return mclib.original_language(path, cfg)
+            except OSError:                             # Radarr or Sonarr restarting
+                if not left:
+                    raise
+                time.sleep(LANGUAGE_WAIT_SECONDS)
+    return default_audio.plan(path, wanted, original)
+
+
+def language_stage(path, cfg):
+    """Make the file start in the language wanted. Returns what was changed,
+    or an empty string."""
+    try:
+        audio, index = plan_language(path, cfg)
+        if index is None:
+            return ""
+        default_audio.play_first(path, audio, index)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+        log(f"LANGUAGE {path}: left as it is: {type(e).__name__}: {e}")
+        return ""
+    why = default_audio.describe(audio, index)
+    log(f"LANGUAGE {path}: {why}")
+    return why
+
+
+def fix_stage(path, st, cfg, probe_file=True, rescan=True):
     """Run a quick readability probe and only matching compatibility fixes."""
     entry = st["files"].setdefault(path, {})
     if probe_file:
@@ -308,9 +351,14 @@ def fix_stage(path, st, cfg, probe_file=True):
     if entry.get("hold"):
         status, why = "ok", "fixes on hold (restored by hand)"
     else:
+        # First the language: the audio fixer works on the track played first.
+        language = language_stage(path, cfg)
         status, why, out = run_fixer(path)
         with open(mclib.LOGFILE, "a") as f:
             f.write(out)
+        if language:
+            status = "fixed" if status == "ok" else status
+            why = f"{language}; {why}"
     entry["fix"] = status
     if status == "fixed":
         bak = path + ".bak"
@@ -318,7 +366,7 @@ def fix_stage(path, st, cfg, probe_file=True):
             st["backups"][bak] = time.time()
         log(f"FIXED {path}: {why}")
         try:
-            loc = mclib.locate(path, cfg)
+            loc = mclib.locate(path, cfg) if rescan else None
             if loc:
                 mclib.rescan(loc)
         except Exception as e:
@@ -851,11 +899,31 @@ def due_deferred_jobs(cfg):
     return due, True
 
 
+_library_missed = False
+
+
+def library_visible(cfg):
+    """Whether the library folders are there. If not (a missing mount, a disk
+    that didn't come up), imports wait in their queues instead of being taken
+    for files that no longer exist; the admin hears about it once."""
+    global _library_missed
+    missing = [d for d in cfg.get("library_dirs") or [] if not os.path.isdir(d)]
+    if missing and not _library_missed:
+        log(f"library not visible, imports wait: {', '.join(missing)}")
+        alert_admin(cfg, f"❌ **mediacheck can't see the library**: `{'`, `'.join(missing)}`\n"
+                         "Imports wait in the queue until the folder is there: check the disk, or "
+                         "library_dirs in mediacheck.yaml against the container's mounts.")
+    _library_missed = bool(missing)
+    return not missing
+
+
 def cmd_hook(args, cfg):
     """Process the imports Sonarr/Radarr queued through arr_hook.sh. Each job
     is moved out of the queue to hook-inprogress/ while it's worked on and
     deleted when done; see recover_interrupted_jobs for what happens if
     mediacheck stops part-way."""
+    if not library_visible(cfg):
+        return 1
     fh = lock(wait=True)  # wait out a long remux from an earlier import
     os.makedirs(HOOK_INPROGRESS, exist_ok=True)
     os.makedirs(HOOK_DEFERRED, exist_ok=True)
@@ -968,6 +1036,51 @@ def cmd_scan(args, cfg):
     return rc
 
 
+def cmd_languages(args, cfg):
+    """Make the whole library start in the language wanted. A file that needs
+    no change is not touched."""
+    if not (cfg.get("policy") or {}).get("default_audio"):
+        print("policy.default_audio is not set in mediacheck.yaml: nothing to do.")
+        return 1
+    fh = lock(wait=True)
+    st = load_state()
+    changed, problems, titles = 0, 0, {}
+
+    def look(path):
+        try:
+            return path, plan_language(path, cfg), None
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return path, ([], None), e
+    with ThreadPoolExecutor(FILES_AT_ONCE) as pool:
+        looked = list(pool.map(look, library_files(cfg)))
+    for path, (audio, index), e in looked:
+        if e:
+            problems += 1
+            print(f"  ? {short(path, cfg)}: {type(e).__name__}: {e}", flush=True)
+            continue
+        if index is None:
+            continue
+        print(f"  {short(path, cfg)}: {default_audio.describe(audio, index)}", flush=True)
+        if args.dry_run:
+            changed += 1
+            continue
+        status, _why = fix_stage(path, st, cfg, probe_file=False, rescan=False)
+        save_state(st)
+        changed += status == "fixed"
+        problems += status != "fixed"
+        root = next(d for d in cfg["library_dirs"] if path.startswith(d.rstrip("/") + "/"))
+        titles.setdefault(os.path.relpath(path, root).split("/")[0], path)      # one rescan per title
+    for path in titles.values():
+        try:
+            loc = mclib.locate(path, cfg)
+            if loc:
+                mclib.rescan(loc)
+        except Exception as e:
+            log(f"rescan after languages failed: {short(path, cfg)}: {e}")
+    print(f"{changed} file(s) {'would change' if args.dry_run else 'changed'}, {problems} problem(s)")
+    return 0
+
+
 def cmd_check(args, cfg):
     path = os.path.abspath(args.file)
     fh = lock(wait=True)
@@ -977,7 +1090,7 @@ def cmd_check(args, cfg):
     if not ok:
         print(f"\nDecision: RE-ACQUIRE  ->  mediacheck reacquire \"{path}\"")
         return 1
-    print("== 2/3 fix (layout / Plex-unsafe audio)")
+    print("== 2/3 fix (language / layout / Plex-unsafe audio)")
     status, why = fix_stage(path, st, cfg)
     save_state(st)
     print(f"   {status}: {why}")
@@ -1088,6 +1201,7 @@ def main():
     sub.add_parser("reviews")
     p = sub.add_parser("watch"); p.add_argument("--all", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("scan"); p.set_defaults(all=True)
+    p = sub.add_parser("languages"); p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("check"); p.add_argument("file"); p.add_argument("--no-audio", action="store_true")
     sub.add_parser("status")
     p = sub.add_parser("reacquire"); p.add_argument("file"); p.add_argument("--dry-run", action="store_true")

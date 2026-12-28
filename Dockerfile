@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 go build -trimpath -o /checkrr .
 
 FROM alpine:3.22
 LABEL org.opencontainers.image.title="mediacheckarr"
-RUN apk add --no-cache bash ca-certificates ffmpeg python3 py3-yaml tzdata
+RUN apk add --no-cache bash ca-certificates ffmpeg mkvtoolnix python3 py3-yaml tzdata
 COPY --from=go-build /checkrr /checkrr
 COPY mediacheck /opt/mediacheck
 COPY docker/entrypoint.sh /usr/local/bin/mediacheckarr-entrypoint
